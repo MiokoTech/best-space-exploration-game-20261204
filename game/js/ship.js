@@ -1,152 +1,174 @@
-// ship.js — the SS Kestrel: thrust, drift, fuel, hull, cargo.
-// Newtonian-ish: thrust adds velocity, space keeps it. Fuel burns only
-// while thrusting; a slow solar trickle keeps a stranded pilot alive.
-// Pure logic: drawing lives in render.js, input lives in input.js.
+// Vela Drift — the ship.
+// The Kestrel's flight model: real thrust, real drift, and a course
+// plotter for the mouse. Fuel is the only thing between the ship and
+// the dark, so every burn is a decision.
 
-export const SHIP = {
-  maxFuel: 100,
-  maxHull: 100,
-  thrust: 260, // px per second squared
-  maxSpeed: 420,
-  drag: 0.12, // per second, gentle — drift is real but controllable
-  fuelBurn: 5.5, // per second at full thrust
-  solarTrickle: 0.5, // per second, always
-  scoopRate: 26, // fuel per second inside Pyrrhos' clouds
-  radius: 14,
-};
+import { TUNING, PLANETS, STAR } from './config.js';
 
-export class Kestrel {
-  constructor(x, y) {
-    this.x = x;
-    this.y = y;
-    this.vx = 0;
-    this.vy = 0;
-    this.angle = -Math.PI / 2; // nose up at launch
-    this.fuel = SHIP.maxFuel;
-    this.hull = SHIP.maxHull;
-    this.ore = 0;
-    this.data = 0;
-    this.credits = 0;
-    this.thrusting = false;
-    this.thrustFlame = 0; // 0..1, eases in and out for the render
-    this.dead = false;
-  }
+/** Turn rate: the ship swings round fast enough to feel nimble. */
+const TURN_RATE = 3.4;
 
-  // dir: {x, y} unit vector from input. dt in seconds.
-  // Returns fuel actually burned this tick.
-  applyThrust(dir, dt) {
-    if (this.dead) return 0;
-    if (this.fuel <= 0) {
-      this.thrusting = false;
-      return 0;
+/**
+ * One physics step. `keys` is the held-key set from input.js; `dt` is
+ * seconds since the last step (clamped by the caller).
+ */
+export function updateShip(state, keys, dt) {
+  const ship = state.ship;
+
+  // Steering: A/D or arrows turn the nose; the ship keeps its velocity.
+  let turning = 0;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) turning -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) turning += 1;
+  ship.angle += turning * TURN_RATE * dt;
+  ship.turning = turning;
+
+  // Thrust: W / Up burns the main engine along the nose.
+  const wantThrust = keys.has('KeyW') || keys.has('ArrowUp');
+  // Brake: S / Down fires the retro thrusters against the velocity,
+  // so a pilot can stop without turning the ship around.
+  const wantBrake = keys.has('KeyS') || keys.has('ArrowDown');
+  let thrusting = false;
+  if (wantBrake && state.fuel > 0) {
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (speed > 12) {
+      thrusting = true;
+      const nx = ship.vx / speed;
+      const ny = ship.vy / speed;
+      ship.vx -= nx * TUNING.thrustAccel * 0.7 * dt;
+      ship.vy -= ny * TUNING.thrustAccel * 0.7 * dt;
+      const burn = TUNING.fuelBurnPerSecond * 0.7 * dt;
+      state.fuel = Math.max(0, state.fuel - burn);
+      state.stats.fuelBurned += burn;
+      spawnExhaust(state, dt);
     }
-    const mag = Math.hypot(dir.x, dir.y);
-    if (mag < 0.05) {
-      this.thrusting = false;
-      return 0;
+  }
+  if (wantThrust && state.fuel > 0) {
+    thrusting = true;
+    const speed = Math.hypot(ship.vx, ship.vy);
+    const push = speed >= TUNING.maxSpeed ? 0.25 : 1;
+    ship.vx += Math.cos(ship.angle) * TUNING.thrustAccel * push * dt;
+    ship.vy += Math.sin(ship.angle) * TUNING.thrustAccel * push * dt;
+    const burn = TUNING.fuelBurnPerSecond * dt;
+    state.fuel = Math.max(0, state.fuel - burn);
+    state.stats.fuelBurned += burn;
+    spawnExhaust(state, dt);
+  }
+
+  // The course plotter: a clicked target flies itself. It steers toward
+  // a velocity, not a point: fast when far away, gentle when close, and
+  // braking when the ship overshoots — so it arrives instead of
+  // slingshotting past the target until the tanks run dry.
+  if (state.navTarget && !wantThrust) {
+    const target = state.navTarget;
+    const dx = target.x - ship.x;
+    const dy = target.y - ship.y;
+    const distance = Math.hypot(dx, dy);
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (distance < TUNING.autopilotStop && speed < 20) {
+      state.navTarget = null;
+    } else if (distance > 0.01) {
+      // Far out the plotter hurries; close in it creeps, so the ship
+      // stops by the target instead of coasting past it.
+      const desiredSpeed = distance < 150
+        ? Math.min(45, distance * 0.5)
+        : Math.min(280, distance * 0.9);
+      const steerX = (dx / distance) * desiredSpeed - ship.vx;
+      const steerY = (dy / distance) * desiredSpeed - ship.vy;
+      const steerMag = Math.hypot(steerX, steerY);
+      if (steerMag > 25 && state.fuel > 0) {
+        const desired = Math.atan2(steerY, steerX);
+        let diff = desired - ship.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        ship.angle += Math.max(-TURN_RATE * dt, Math.min(TURN_RATE * dt, diff));
+        if (Math.abs(diff) < 0.5) {
+          thrusting = true;
+          const power = Math.min(1, steerMag / 200);
+          ship.vx += Math.cos(ship.angle) * TUNING.autopilotAccel * power * dt;
+          ship.vy += Math.sin(ship.angle) * TUNING.autopilotAccel * power * dt;
+          const burn = TUNING.fuelBurnPerSecond * dt;
+          state.fuel = Math.max(0, state.fuel - burn);
+          state.stats.fuelBurned += burn;
+          spawnExhaust(state, dt);
+        }
+      }
     }
-    const nx = dir.x / mag;
-    const ny = dir.y / mag;
-    this.vx += nx * SHIP.thrust * dt;
-    this.vy += ny * SHIP.thrust * dt;
-    this.angle = Math.atan2(ny, nx);
-    this.thrusting = true;
-    const burn = SHIP.fuelBurn * dt;
-    this.fuel = Math.max(0, this.fuel - burn);
-    return burn;
   }
 
-  update(dt) {
-    if (this.dead) return;
-    // Drag: space is not quite empty, and a little drag keeps the
-    // ship flyable instead of a runaway slide.
-    const dragFactor = Math.max(0, 1 - SHIP.drag * dt);
-    this.vx *= dragFactor;
-    this.vy *= dragFactor;
-    const speed = Math.hypot(this.vx, this.vy);
-    if (speed > SHIP.maxSpeed) {
-      this.vx = (this.vx / speed) * SHIP.maxSpeed;
-      this.vy = (this.vy / speed) * SHIP.maxSpeed;
-    }
-    this.x += this.vx * dt;
-    this.y += this.vy * dt;
-    // Solar trickle: panels drink starlight even while adrift.
-    this.fuel = Math.min(SHIP.maxFuel, this.fuel + SHIP.solarTrickle * dt);
-    // Flame eases toward the thrust state for a soft visual.
-    const target = this.thrusting ? 1 : 0;
-    this.thrustFlame += (target - this.thrustFlame) * Math.min(1, dt * 10);
-    this.thrusting = false;
+  // Gentle drag, so the ship settles instead of drifting forever.
+  const dragFactor = Math.exp(-TUNING.drag * dt);
+  ship.vx *= dragFactor;
+  ship.vy *= dragFactor;
+
+  // Move, and count the distance for the end screen.
+  const step = Math.hypot(ship.vx, ship.vy) * dt;
+  state.stats.distanceFlown += step;
+  ship.x += ship.vx * dt;
+  ship.y += ship.vy * dt;
+  ship.thrusting = thrusting;
+
+  // Scooping hydrogen inside Pyrrhos' cloud ring refills the tanks.
+  const giant = PLANETS.find((p) => p.id === 'pyrrhos');
+  const fromGiant = Math.hypot(ship.x - giant.x, ship.y - giant.y);
+  if (fromGiant > TUNING.scoopInner && fromGiant < TUNING.scoopOuter) {
+    state.fuel = Math.min(TUNING.fuelCapacity, state.fuel + TUNING.scoopRatePerSecond * dt);
   }
 
-  // Bounce off a rock: lose hull, keep flying.
-  collideAsteroid(rock) {
-    const dx = this.x - rock.x;
-    const dy = this.y - rock.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const nx = dx / d;
-    const ny = dy / d;
-    // Push out of the rock and reflect velocity.
-    const overlap = rock.r + SHIP.radius - d;
-    this.x += nx * overlap;
-    this.y += ny * overlap;
-    const dot = this.vx * nx + this.vy * ny;
-    if (dot < 0) {
-      this.vx -= 2 * dot * nx;
-      this.vy -= 2 * dot * ny;
-      this.vx *= 0.6;
-      this.vy *= 0.6;
-    }
-    this.hull = Math.max(0, this.hull - 8);
-    if (this.hull <= 0) this.dead = true;
-    return 8;
+  // Too close to Aurel burns the hull. The star is not a place to visit.
+  const fromStar = Math.hypot(ship.x - STAR.x, ship.y - STAR.y);
+  if (fromStar < STAR.radius + TUNING.starDanger) {
+    damageShip(state, TUNING.starDamagePerSecond * dt, 'the star');
   }
 
-  scoopFuel(dt) {
-    const before = this.fuel;
-    this.fuel = Math.min(SHIP.maxFuel, this.fuel + SHIP.scoopRate * dt);
-    return this.fuel - before;
+  // Out of fuel and barely moving: the tug clock starts.
+  if (state.fuel <= 0 && Math.hypot(ship.vx, ship.vy) < 30) {
+    state.tugTimer += dt;
+  } else {
+    state.tugTimer = 0;
   }
 
-  refuelAtStation(cost) {
-    if (this.credits < cost) return false;
-    this.credits -= cost;
-    this.fuel = SHIP.maxFuel;
-    return true;
+  // Particles age and die.
+  for (let i = state.particles.length - 1; i >= 0; i--) {
+    const p = state.particles[i];
+    p.life -= dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.life <= 0) state.particles.splice(i, 1);
   }
-
-  repairAtStation(cost) {
-    if (this.credits < cost) return false;
-    this.credits -= cost;
-    this.hull = SHIP.maxHull;
-    return true;
+  for (let i = state.scanRings.length - 1; i >= 0; i--) {
+    const ring = state.scanRings[i];
+    ring.radius += 260 * dt;
+    ring.life -= dt;
+    if (ring.life <= 0) state.scanRings.splice(i, 1);
   }
+}
 
-  sellOre(pricePerUnit) {
-    const gained = this.ore * pricePerUnit;
-    this.credits += gained;
-    this.ore = 0;
-    return gained;
+/** Hull damage, with the reason kept for the lose screen. */
+export function damageShip(state, amount, cause) {
+  if (state.phase !== 'playing') return;
+  state.hull = Math.max(0, state.hull - amount);
+  if (state.hull <= 0) {
+    state.phase = 'lost';
+    state.lostReason = cause === 'the star'
+      ? 'The Kestrel flew into Aurel and burned.'
+      : 'The Kestrel broke apart in the rocks.';
   }
+}
 
-  speed() {
-    return Math.hypot(this.vx, this.vy);
-  }
-
-  // True while the ship is inside a planet's or site's scan ring.
-  inScanRange(target, range) {
-    return Math.hypot(target.x - this.x, target.y - this.y) <= range;
-  }
-
-  // True while close enough to land, dock or scoop.
-  inCollectRange(target, range) {
-    return Math.hypot(target.x - this.x, target.y - this.y) <= range;
-  }
-
-  // Mission score: credits banked, ore and data carried, surveys done,
-  // minus a small tax on dawdling.
-  score(surveys, elapsedSeconds) {
-    const raw =
-      this.credits + this.ore * 5 + this.data * 100 + surveys * 150 - elapsedSeconds * 0.5;
-    return Math.max(0, Math.round(raw));
+/** Exhaust sparks behind the engine while it burns. */
+function spawnExhaust(state, dt) {
+  const ship = state.ship;
+  const backX = ship.x - Math.cos(ship.angle) * 16;
+  const backY = ship.y - Math.sin(ship.angle) * 16;
+  if (Math.random() < dt * 60 && state.particles.length < 240) {
+    state.particles.push({
+      x: backX + (Math.random() - 0.5) * 5,
+      y: backY + (Math.random() - 0.5) * 5,
+      vx: -Math.cos(ship.angle) * 90 + (Math.random() - 0.5) * 40,
+      vy: -Math.sin(ship.angle) * 90 + (Math.random() - 0.5) * 40,
+      life: 0.35 + Math.random() * 0.25,
+      size: 1.5 + Math.random() * 2,
+      color: Math.random() < 0.5 ? '#ffb347' : '#7fd4ff',
+    });
   }
 }

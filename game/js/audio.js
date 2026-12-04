@@ -1,102 +1,120 @@
-// audio.js — all sound is synthesized with WebAudio oscillators.
-// No audio files, no network: bleeps, chimes and a soft thrust hum.
-// Created lazily on the first user gesture (browsers demand it).
+// Vela Drift — sound.
+// Every sound is synthesized with WebAudio: no audio files, no
+// network, nothing to load. The engine hums, the scanner pings, and
+// every find lands with a chime. M mutes it all.
 
-export class AudioSys {
-  constructor() {
-    this.ctx = null;
-    this.muted = false;
-    this.thrustOsc = null;
-    this.thrustGain = null;
-  }
+/** The sound board. Created once; the context starts on first use. */
+export function createAudio() {
+  const board = {
+    ctx: null,
+    master: null,
+    thrustNodes: null,
+    muted: false,
+    ensure() {
+      if (board.ctx) return;
+      try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        board.ctx = new AudioContext();
+        board.master = board.ctx.createGain();
+        board.master.gain.value = 0.32;
+        board.master.connect(board.ctx.destination);
+      } catch {
+        board.ctx = null;
+      }
+    },
+    resume() {
+      board.ensure();
+      if (board.ctx && board.ctx.state === 'suspended') board.ctx.resume();
+    },
+    setMuted(muted) {
+      board.muted = muted;
+      if (board.master) board.master.gain.value = muted ? 0 : 0.32;
+    },
+  };
+  return board;
+}
 
-  ensure() {
-    if (this.ctx) return;
+/** A short tone with a slide and a fade. The one building block. */
+function tone(board, frequency, endFrequency, duration, type, volume) {
+  if (!board.ctx || board.muted) return;
+  const now = board.ctx.currentTime;
+  const oscillator = board.ctx.createOscillator();
+  const gain = board.ctx.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(frequency, now);
+  oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFrequency), now + duration);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  oscillator.connect(gain);
+  gain.connect(board.master);
+  oscillator.start(now);
+  oscillator.stop(now + duration + 0.02);
+}
+
+/** The scan ping: a bright two-note answer. */
+export function playScan(board) {
+  tone(board, 880, 880, 0.12, 'sine', 0.25);
+  setTimeout(() => tone(board, 1318, 1318, 0.22, 'sine', 0.22), 110);
+}
+
+/** The find chime: three notes climbing, for ore and artifacts. */
+export function playFind(board) {
+  tone(board, 523, 523, 0.14, 'triangle', 0.28);
+  setTimeout(() => tone(board, 659, 659, 0.14, 'triangle', 0.28), 120);
+  setTimeout(() => tone(board, 784, 784, 0.3, 'triangle', 0.3), 240);
+}
+
+/** The dock clunk: a low thunk that says "home". */
+export function playDock(board) {
+  tone(board, 180, 90, 0.25, 'square', 0.18);
+  setTimeout(() => tone(board, 320, 320, 0.12, 'sine', 0.2), 180);
+}
+
+/** The UI click: a soft tick for the overlay buttons. */
+export function playClick(board) {
+  tone(board, 660, 520, 0.06, 'sine', 0.16);
+}
+
+/** The alarm: two dull thuds for a rock hit or the star's burn. */
+export function playAlarm(board) {
+  tone(board, 140, 110, 0.2, 'sawtooth', 0.22);
+  setTimeout(() => tone(board, 140, 110, 0.2, 'sawtooth', 0.22), 200);
+}
+
+/** The win fanfare: a slow major climb. */
+export function playWin(board) {
+  [523, 659, 784, 1046].forEach((note, i) => {
+    setTimeout(() => tone(board, note, note, 0.4, 'triangle', 0.3), i * 170);
+  });
+}
+
+/** Start the engine hum while thrusting; stop it when the burn ends. */
+export function setThrustHum(board, on) {
+  if (!board.ctx) return;
+  if (on && !board.thrustNodes) {
+    const bufferSize = board.ctx.sampleRate * 1;
+    const buffer = board.ctx.createBuffer(1, bufferSize, board.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    const source = board.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const filter = board.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 320;
+    const gain = board.ctx.createGain();
+    gain.gain.value = board.muted ? 0 : 0.1;
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(board.master);
+    source.start();
+    board.thrustNodes = { source, gain };
+  } else if (!on && board.thrustNodes) {
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      this.ctx = new AC();
-      // Thrust hum: a low sawtooth kept quiet until thrusting.
-      this.thrustOsc = this.ctx.createOscillator();
-      this.thrustOsc.type = "sawtooth";
-      this.thrustOsc.frequency.value = 52;
-      this.thrustGain = this.ctx.createGain();
-      this.thrustGain.gain.value = 0;
-      this.thrustOsc.connect(this.thrustGain);
-      this.thrustGain.connect(this.ctx.destination);
-      this.thrustOsc.start();
+      board.thrustNodes.source.stop();
     } catch {
-      this.ctx = null;
+      // Already stopped; nothing to do.
     }
-  }
-
-  resume() {
-    if (this.ctx && this.ctx.state === "suspended") this.ctx.resume();
-  }
-
-  setThrust(on) {
-    if (!this.ctx || !this.thrustGain) return;
-    const target = on && !this.muted ? 0.045 : 0;
-    this.thrustGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
-  }
-
-  // Short tone: frequency, seconds, waveform, volume.
-  tone(freq, dur, type = "sine", vol = 0.12, slideTo = null) {
-    if (!this.ctx || this.muted) return;
-    try {
-      const t0 = this.ctx.currentTime;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, t0);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-      gain.gain.setValueAtTime(vol, t0);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.02);
-    } catch {
-      // Sound is garnish; never let it break the game.
-    }
-  }
-
-  scanPing() {
-    this.tone(880, 0.28, "sine", 0.1, 1320);
-  }
-
-  scanDone() {
-    this.tone(523, 0.12, "triangle", 0.12);
-    setTimeout(() => this.tone(784, 0.16, "triangle", 0.12), 110);
-    setTimeout(() => this.tone(1046, 0.26, "triangle", 0.12), 220);
-  }
-
-  discovery() {
-    // A little rising arpeggio when something is found.
-    const notes = [392, 523, 659, 784];
-    notes.forEach((f, i) => setTimeout(() => this.tone(f, 0.22, "triangle", 0.13), i * 95));
-  }
-
-  dock() {
-    this.tone(330, 0.15, "square", 0.06, 220);
-  }
-
-  thud() {
-    this.tone(90, 0.22, "sine", 0.2, 45);
-  }
-
-  error() {
-    this.tone(180, 0.18, "square", 0.07, 120);
-  }
-
-  victory() {
-    const notes = [523, 659, 784, 1046, 1318];
-    notes.forEach((f, i) => setTimeout(() => this.tone(f, 0.4, "triangle", 0.12), i * 130));
-  }
-
-  toggleMute() {
-    this.muted = !this.muted;
-    if (this.thrustGain) this.thrustGain.gain.value = 0;
-    return this.muted;
+    board.thrustNodes = null;
   }
 }

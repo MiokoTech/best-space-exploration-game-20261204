@@ -1,216 +1,198 @@
-// world.js — the Aurel Reach: star map, planets, sites, hazards.
-// Deterministic: a seeded generator lays out the same Reach every run,
-// so a route learned once stays learned. Pure logic, no DOM.
+// Vela Drift — the world at work.
+// Everything the Kestrel can do out there: scan a world, land and mine
+// it, board a derelict, dock at the station, call the tug, and the
+// rocks that punish a careless route. Pure logic; drawing lives in
+// render.js.
 
-export const WORLD_SIZE = 5200;
-export const PLANET_COUNT = 8;
-export const ARTIFACT_COUNT = 5;
+import { TUNING, PLANETS, DERELICTS, BELTS, SHIP_START } from './config.js';
+import { makeBelt } from './random.js';
+import { addLog, flashMessage, checkWin, computeScore } from './state.js';
+import { damageShip } from './ship.js';
 
-// mulberry32 — small deterministic PRNG for stars and asteroids.
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function next() {
-    a |= 0;
-    a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** The asteroid belts, built once from their seeds. */
+const KEEP_OUT = [
+  ...PLANETS.map((p) => ({ x: p.x, y: p.y, radius: p.radius })),
+  ...DERELICTS.map((d) => ({ x: d.x, y: d.y, radius: 60 })),
+];
+const BELT_ROCKS = BELTS.map((belt) => makeBelt(belt, KEEP_OUT));
+
+/** All rocks in all belts, for collision checks. */
+export function allRocks() {
+  return BELT_ROCKS.flat();
 }
 
-export function distance(ax, ay, bx, by) {
-  return Math.hypot(bx - ax, by - ay);
-}
-
-// The eight worlds of Aurel. Hand-placed so every route is a real choice:
-// near worlds are quick and poor, far worlds are rich and thirsty.
-function buildPlanets() {
-  return [
-    {
-      id: "aurel-prime", name: "Aurel Prime", kind: "terran",
-      x: 2600, y: 2350, r: 92, color: "#4fae6d", sea: "#2b6cb0",
-      desc: "Home world. Blue seas, green continents, the Orbital above it.",
-      ore: 12, data: 0, fuel: 0, surveyed: false, scanned: false,
-    },
-    {
-      id: "thessa", name: "Thessa", kind: "desert",
-      x: 1400, y: 1200, r: 70, color: "#d9a05b", sea: "#8a5a2b",
-      desc: "A dune sea. Ancient riverbeds hide rich ore veins.",
-      ore: 26, data: 0, fuel: 0, surveyed: false, scanned: false,
-    },
-    {
-      id: "kargath", name: "Kargath", kind: "volcanic",
-      x: 3900, y: 1100, r: 64, color: "#c0392b", sea: "#e67e22",
-      desc: "Lava flows and ash storms. Volcanic glass worth a fortune.",
-      ore: 34, data: 0, fuel: 0, surveyed: false, scanned: false,
-    },
-    {
-      id: "mirell", name: "Mirell", kind: "ocean",
-      x: 1000, y: 3900, r: 80, color: "#2b7fb8", sea: "#173f63",
-      desc: "One ocean, no land. Something glints under the ice shelves.",
-      ore: 18, data: 1, fuel: 0, surveyed: false, scanned: false,
-    },
-    {
-      id: "voss-9", name: "Voss-9", kind: "ice",
-      x: 4100, y: 4000, r: 70, color: "#bcd8e8", sea: "#5f8fb0",
-      desc: "A frozen mirror. Frozen gases crack like glass underfoot.",
-      ore: 22, data: 0, fuel: 14, surveyed: false, scanned: false,
-    },
-    {
-      id: "pyrrhos", name: "Pyrrhos", kind: "gas-giant",
-      x: 2600, y: 4400, r: 132, color: "#c98f4e", sea: "#8a5a2b",
-      desc: "A banded giant. Skim its clouds to scoop raw fuel.",
-      ore: 0, data: 0, fuel: 60, surveyed: false, scanned: false,
-      scoops: true,
-    },
-    {
-      id: "nadir", name: "Nadir", kind: "barren",
-      x: 700, y: 2600, r: 56, color: "#8d8d94", sea: "#55555e",
-      desc: "A dead rock with a buried signal. Artifact site.",
-      ore: 10, data: 1, fuel: 0, surveyed: false, scanned: false,
-    },
-    {
-      id: "lyras-veil", name: "Lyra's Veil", kind: "anomaly",
-      x: 4500, y: 2600, r: 42, color: "#9b59b6", sea: "#6c3483",
-      desc: "A violet anomaly that should not be there. It hums.",
-      ore: 0, data: 2, fuel: 0, surveyed: false, scanned: false,
-    },
-  ];
-}
-
-// Derelicts and the home station: places worth reaching that are not planets.
-function buildSites() {
-  return [
-    {
-      id: "aurel-orbital", name: "Aurel Orbital", kind: "station",
-      x: 2600, y: 2100, r: 34, color: "#57e6ff",
-      desc: "Home station. Refuel and repair here — for a price.",
-      station: true,
-    },
-    {
-      id: "derelict-meridian", name: "Derelict Meridian", kind: "derelict",
-      x: 1800, y: 3200, r: 26, color: "#ffb454",
-      desc: "A silent freighter, holds open. One artifact aboard.",
-      artifact: true, looted: false,
-    },
-    {
-      id: "derelict-hollow", name: "Derelict Hollow", kind: "derelict",
-      x: 3600, y: 2000, r: 26, color: "#ffb454",
-      desc: "A survey skiff, crew gone. One artifact aboard.",
-      artifact: true, looted: false,
-    },
-    {
-      id: "derelict-choir", name: "Derelict Choir", kind: "derelict",
-      x: 3100, y: 900, r: 26, color: "#ffb454",
-      desc: "A chapel-ship, singing to no one. One artifact aboard.",
-      artifact: true, looted: false,
-    },
-  ];
-}
-
-// Two asteroid fields: shortcuts through the dark, at a price in hull.
-function buildAsteroids(rand) {
-  const fields = [
-    { cx: 2000, cy: 2000, r: 420, n: 26 },
-    { cx: 3400, cy: 3200, r: 380, n: 22 },
-  ];
-  const rocks = [];
-  for (const f of fields) {
-    for (let i = 0; i < f.n; i++) {
-      const a = rand() * Math.PI * 2;
-      const d = Math.sqrt(rand()) * f.r;
-      rocks.push({
-        x: f.cx + Math.cos(a) * d,
-        y: f.cy + Math.sin(a) * d,
-        r: 8 + rand() * 16,
-        spin: (rand() - 0.5) * 0.6,
-        angle: rand() * Math.PI * 2,
-      });
+/**
+ * One world step: rocks drift, collisions land, and the win is checked.
+ * Called every frame while the phase is 'playing'.
+ */
+export function updateWorld(state, dt) {
+  // Rocks turn slowly on their own axes.
+  for (const rocks of BELT_ROCKS) {
+    for (const rock of rocks) {
+      rock.rotation += rock.spin * dt;
     }
   }
-  return rocks;
-}
 
-function buildStars(rand, count) {
-  const stars = [];
-  for (let i = 0; i < count; i++) {
-    stars.push({
-      x: rand() * WORLD_SIZE,
-      y: rand() * WORLD_SIZE,
-      r: 0.6 + rand() * 1.8,
-      tw: rand() * Math.PI * 2,
-      tint: rand() < 0.12 ? "#ffd9a0" : rand() < 0.2 ? "#9fd8ff" : "#ffffff",
-    });
-  }
-  return stars;
-}
-
-export function buildWorld(seed = 20261204) {
-  const rand = mulberry32(seed);
-  return {
-    seed,
-    size: WORLD_SIZE,
-    star: { x: WORLD_SIZE / 2, y: WORLD_SIZE / 2, r: 180 },
-    planets: buildPlanets(),
-    sites: buildSites(),
-    asteroids: buildAsteroids(rand),
-    stars: buildStars(rand, 420),
-    nebulae: [
-      { x: 1200, y: 900, r: 700, color: "rgba(120, 70, 180, 0.10)" },
-      { x: 4200, y: 1500, r: 620, color: "rgba(40, 120, 160, 0.10)" },
-      { x: 2400, y: 3800, r: 760, color: "rgba(200, 120, 60, 0.08)" },
-    ],
-  };
-}
-
-// Everything the player can click to target: planets and sites.
-export function allTargets(world) {
-  return [...world.planets, ...world.sites];
-}
-
-export function nearestPlanet(world, x, y) {
-  let best = null;
-  let bestD = Infinity;
-  for (const p of world.planets) {
-    const d = distance(x, y, p.x, p.y) - p.r;
-    if (d < bestD) {
-      bestD = d;
-      best = p;
+  // Rock hits: bounce off, lose hull, and the log remembers it.
+  const ship = state.ship;
+  for (const rock of allRocks()) {
+    const dx = ship.x - rock.x;
+    const dy = ship.y - rock.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < rock.size + 14) {
+      // A dead-centre hit still has a direction: fall back to straight up.
+      const safe = Math.max(distance, 0.01);
+      const nx = distance > 0.01 ? dx / safe : 0;
+      const ny = distance > 0.01 ? dy / safe : -1;
+      const overlap = rock.size + 14 - distance;
+      ship.x += nx * overlap;
+      ship.y += ny * overlap;
+      const into = ship.vx * nx + ship.vy * ny;
+      if (into < 0) {
+        ship.vx -= 2 * into * nx;
+        ship.vy -= 2 * into * ny;
+        ship.vx *= TUNING.asteroidBounce;
+        ship.vy *= TUNING.asteroidBounce;
+      }
+      state.stats.rocksHit += 1;
+      addLog(state, 'Hull struck a rock in the belt. Plating held — barely.');
+      flashMessage(state, 'Rock hit! Hull ' + Math.round(state.hull) + '%', 2);
+      damageShip(state, TUNING.asteroidDamage, 'rocks');
+      if (state.phase !== 'playing') return;
+      break; // one rock per frame is punishment enough
     }
   }
-  return { planet: best, gap: bestD };
+
+  // The win: every world surveyed and every artifact aboard.
+  if (checkWin(state)) {
+    state.phase = 'won';
+    state.winTime = state.time;
+    state.score = computeScore(state);
+    addLog(state, 'MISSION COMPLETE — the Reach is charted. All eight worlds, all five artifacts.');
+  }
 }
 
-export function nearestSite(world, x, y) {
-  let best = null;
-  let bestD = Infinity;
-  for (const s of world.sites) {
-    const d = distance(x, y, s.x, s.y) - s.r;
-    if (d < bestD) {
-      bestD = d;
-      best = s;
+/** Scan the nearest planet in range (key E). */
+export function tryScan(state) {
+  const { x, y } = state.ship;
+  for (const planet of PLANETS) {
+    const distance = Math.hypot(planet.x - x, planet.y - y);
+    if (distance <= TUNING.scanRange + planet.radius) {
+      if (state.surveyed.has(planet.id)) {
+        flashMessage(state, planet.name + ' is already surveyed.', 2);
+        return 'already';
+      }
+      state.surveyed.add(planet.id);
+      state.stats.scans += 1;
+      state.scanRings.push({ x: planet.x, y: planet.y, radius: planet.radius, life: 1.2 });
+      addLog(state, planet.scanText);
+      flashMessage(state, 'Surveyed ' + planet.name + ' (' + state.surveyed.size + '/8)', 3);
+      return 'scanned';
     }
   }
-  return { site: best, gap: bestD };
+  flashMessage(state, 'Nothing in scan range. Fly closer to a world.', 2);
+  return 'none';
 }
 
-// How far, in world units, the ship must travel to reach a target's
-// scan ring. Used by the HUD distance readout and the autopilot.
-export function scanRangeOf(target) {
-  return target.r + 170;
-}
+/** Land, mine, board or dock — one key (F) does the job at hand. */
+export function tryInteract(state) {
+  const { x, y } = state.ship;
 
-export function collectRangeOf(target) {
-  return target.r + 70;
-}
-
-// Total ore / data the Reach holds, for the victory tally.
-export function worldTotals(world) {
-  let ore = 0;
-  let data = 0;
-  for (const p of world.planets) {
-    ore += p.ore;
-    data += p.data;
+  // The station first: it is the only place that sells fuel and repairs.
+  const station = PLANETS.find((p) => p.id === 'orbital');
+  if (Math.hypot(station.x - x, station.y - y) <= TUNING.dockRange + station.radius) {
+    return dockAtStation(state, station);
   }
-  return { ore, data };
+
+  // A derelict: board it and take its artifact.
+  for (const wreck of DERELICTS) {
+    if (Math.hypot(wreck.x - x, wreck.y - y) <= TUNING.boardRange) {
+      if (state.boarded.has(wreck.id)) {
+        flashMessage(state, wreck.name + ' is already stripped.', 2);
+        return 'already';
+      }
+      state.boarded.add(wreck.id);
+      state.artifacts.push(wreck.artifact);
+      addLog(state, wreck.boardText + ' Artifact recovered: ' + wreck.artifact + '.');
+      flashMessage(state, 'Artifact recovered: ' + wreck.artifact + ' (' + state.artifacts.length + '/5)', 3);
+      return 'boarded';
+    }
+  }
+
+  // A planet: land, mine its ore, and take its buried artifact if it has one.
+  for (const planet of PLANETS) {
+    const distance = Math.hypot(planet.x - x, planet.y - y);
+    if (distance <= planet.radius + TUNING.landRange) {
+      if (planet.id === 'pyrrhos') {
+        flashMessage(state, 'Pyrrhos has no surface — scoop its clouds instead.', 3);
+        return 'none';
+      }
+      if (state.harvested.has(planet.id)) {
+        flashMessage(state, planet.name + ' is already mined out.', 2);
+        return 'already';
+      }
+      state.harvested.add(planet.id);
+      state.stats.landings += 1;
+      let text = 'Landed on ' + planet.name + '. Hauled ' + planet.ore + ' ore aboard.';
+      if (planet.ore > 0) state.ore += planet.ore;
+      if (planet.artifact && !state.artifacts.includes(planet.artifact)) {
+        state.artifacts.push(planet.artifact);
+        text += ' Artifact recovered: ' + planet.artifact + '.';
+      }
+      addLog(state, text);
+      flashMessage(state, 'Ore +' + planet.ore + ' — cargo ' + state.ore + ' units', 3);
+      return 'landed';
+    }
+  }
+
+  flashMessage(state, 'Nothing to work with here. Fly to a world, a wreck, or the station.', 2);
+  return 'none';
+}
+
+/** Docking: sell the ore, refuel and repair for the dock fee. */
+function dockAtStation(state, station) {
+  const sold = state.ore * TUNING.orePrice;
+  if (state.ore > 0) {
+    state.credits += sold;
+    addLog(state, 'Docked at Aurel Orbital. Sold ' + state.ore + ' ore for ' + sold + ' credits.');
+    state.ore = 0;
+  }
+  if (state.credits >= TUNING.dockFee) {
+    state.credits -= TUNING.dockFee;
+    state.fuel = TUNING.fuelCapacity;
+    state.hull = TUNING.hullCapacity;
+    state.stats.dockings += 1;
+    addLog(state, 'Full service at the Orbital: tanks full, hull patched (' + TUNING.dockFee + ' cr).');
+    flashMessage(state, 'Docked — fuel and hull restored.', 3);
+  } else {
+    // Broke pilots still get an emergency ration; the Reach is not cruel.
+    state.fuel = Math.min(TUNING.fuelCapacity, state.fuel + 30);
+    addLog(state, 'Docked at the Orbital, short on credits — emergency ration only (+30 fuel).');
+    flashMessage(state, 'Emergency ration: +30 fuel. Earn credits to refuel fully.', 3);
+  }
+  return 'docked';
+}
+
+/** Call the rescue tug (key T) when stranded with no fuel. */
+export function tryTug(state) {
+  if (state.fuel > 0) {
+    flashMessage(state, 'Tanks are not empty — the tug will not come for a working ship.', 2);
+    return 'none';
+  }
+  if (state.credits < TUNING.tugFee) {
+    flashMessage(state, 'The tug wants ' + TUNING.tugFee + ' credits. You have ' + state.credits + '.', 3);
+    return 'none';
+  }
+  state.credits -= TUNING.tugFee;
+  state.ship.x = SHIP_START.x;
+  state.ship.y = SHIP_START.y;
+  state.ship.vx = 0;
+  state.ship.vy = 0;
+  state.ship.angle = SHIP_START.angle;
+  state.navTarget = null;
+  state.fuel = TUNING.tugFuel;
+  state.tugTimer = 0;
+  addLog(state, 'Rescue tug hauled the Kestrel back to the Orbital (' + TUNING.tugFee + ' cr).');
+  flashMessage(state, 'Towed home. Tanks at ' + TUNING.tugFuel + ' — buy a full fill at the dock.', 3);
+  return 'towed';
 }

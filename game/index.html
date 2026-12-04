@@ -1,135 +1,94 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Vela Drift — The Aurel Reach: an original offline space exploration game. Pilot the SS Kestrel, survey eight worlds, recover five artifacts, mind your fuel.">
 <title>Vela Drift — The Aurel Reach</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<noscript><p style="color:#fff;padding:2rem;font-family:monospace">Vela Drift needs JavaScript to fly. Please enable it and reload.</p></noscript>
 <div id="stage">
   <canvas id="game" width="1280" height="800"></canvas>
 
-  <!-- Top bar: mission identity, clock, score, objective -->
-  <header id="topbar">
-    <div class="brand">
-      <span class="brand-mark">&#9672;</span>
-      <span class="brand-name">VELA DRIFT</span>
-      <span class="brand-sub">THE AUREL REACH</span>
+  <header id="hud-top">
+    <div class="hud-brand">VELA DRIFT <span>· SS KESTREL · AUREL REACH</span></div>
+    <div class="hud-gauges">
+      <div class="gauge">
+        <label>FUEL <b id="hud-fuel">100</b></label>
+        <div class="bar"><div id="hud-fuel-bar" class="fill fuel"></div></div>
+      </div>
+      <div class="gauge">
+        <label>HULL <b id="hud-hull">100</b></label>
+        <div class="bar"><div id="hud-hull-bar" class="fill hull"></div></div>
+      </div>
     </div>
-    <div class="top-mid">
-      <span id="objective">Survey 0/8 planets &middot; Artifacts 0/5</span>
-    </div>
-    <div class="top-right">
-      <span id="clock">SOL 1 &middot; 00:00</span>
-      <span id="score">SCORE 0</span>
+    <div class="hud-figures">
+      <div>ORE <b id="hud-ore">0</b></div>
+      <div>CREDITS <b id="hud-credits">25</b></div>
+      <div>ARTIFACTS <b id="hud-artifacts">0/5</b></div>
+      <div>SURVEYED <b id="hud-surveyed">0/8</b></div>
+      <div>CLOCK <b id="hud-clock">00:00</b></div>
     </div>
   </header>
 
-  <!-- Left panel: ship resources -->
-  <aside id="resources" class="panel">
-    <h2>SHIP &middot; SS KESTREL</h2>
-    <div class="res-row">
-      <label>FUEL</label>
-      <div class="bar"><div id="fuelBar" class="fill fuel" style="width:100%"></div></div>
-      <span id="fuelNum" class="num">100</span>
-    </div>
-    <div class="res-row">
-      <label>HULL</label>
-      <div class="bar"><div id="hullBar" class="fill hull" style="width:100%"></div></div>
-      <span id="hullNum" class="num">100</span>
-    </div>
-    <div class="res-grid">
-      <div class="res-cell"><span class="res-label">ORE</span><span id="oreNum" class="res-val">0</span></div>
-      <div class="res-cell"><span class="res-label">DATA</span><span id="dataNum" class="res-val">0</span></div>
-      <div class="res-cell"><span class="res-label">CREDITS</span><span id="creditNum" class="res-val">0</span></div>
-      <div class="res-cell"><span class="res-label">SURVEYED</span><span id="surveyNum" class="res-val">0 / 8</span></div>
-    </div>
-    <div id="targetBox" class="target-box">
-      <h3>NAV TARGET</h3>
-      <p id="targetName">None — click a planet to plot a course</p>
-      <p id="targetDist">&nbsp;</p>
-      <p id="targetInfo">&nbsp;</p>
-    </div>
-    <div class="action-row">
-      <button id="scanBtn" type="button">SCAN [E]</button>
-      <button id="landBtn" type="button">LAND / COLLECT [F]</button>
-    </div>
-    <div id="scanProgress" class="scan-progress hidden">
-      <div id="scanFill" class="scan-fill"></div>
-      <span id="scanLabel">SCANNING…</span>
-    </div>
-  </aside>
+  <div id="hud-message"></div>
+  <div id="hud-nav"></div>
 
-  <!-- Right panel: exploration log -->
-  <aside id="logPanel" class="panel">
-    <h2>EXPLORATION LOG</h2>
-    <ol id="logList"></ol>
-    <p class="log-hint">Every scan, landing and find is written here.</p>
-  </aside>
+  <aside id="hud-log" aria-label="Exploration log"></aside>
 
-  <!-- Minimap -->
-  <div id="minimapBox" class="panel">
-    <h2>STAR CHART</h2>
-    <canvas id="minimap" width="220" height="220"></canvas>
-  </div>
-
-  <!-- Bottom bar: controls -->
-  <footer id="bottombar">
-    <span><b>WASD / Arrows</b> thrust</span>
-    <span><b>Mouse click</b> set nav target</span>
-    <span><b>E</b> scan</span>
-    <span><b>F</b> land / collect / dock</span>
-    <span><b>P</b> pause</span>
-    <span><b>M</b> sound</span>
-    <span id="hint">Fly close to a planet, then scan it.</span>
+  <footer id="hud-controls">
+    WASD / arrows — thrust · S / Down — brake · Click — plot course · E — scan · F — land / board / dock ·
+    T — rescue tug · P — pause · M — sound · R — fly again
   </footer>
 
-  <!-- Title overlay -->
-  <div id="titleScreen" class="overlay">
-    <div class="overlay-card">
-      <p class="over-kicker">MAKE.FUN &middot; DEEP FIELD EXPEDITION 07</p>
+  <div id="overlay-title" class="overlay">
+    <div class="panel">
       <h1>VELA DRIFT</h1>
-      <p class="over-sub">THE AUREL REACH</p>
-      <p class="over-text">You are the pilot of the survey ship <b>SS Kestrel</b>. Eight worlds
-      orbit the star Aurel, and five lost artifacts drift in the dark between them.
-      Chart every planet, bring back what you find, and do not run dry out there —
-      the Reach does not send rescue parties.</p>
-      <ul class="over-controls">
-        <li><b>WASD / Arrows</b> — fire thrusters (fuel burns, drift is forever)</li>
-        <li><b>Click a planet</b> — plot a course; the autopilot line guides you</li>
-        <li><b>E</b> — scan a world in range &nbsp;·&nbsp; <b>F</b> — land, collect, dock, refuel</li>
-        <li><b>Pyrrhos</b> scoops fuel from its clouds &nbsp;·&nbsp; <b>Aurel Orbital</b> sells fuel and repairs</li>
-      </ul>
-      <p class="over-goal">MISSION: survey all 8 planets and recover all 5 artifacts.</p>
-      <button id="launchBtn" type="button">LAUNCH THE KESTREL</button>
-      <p class="over-foot">A complete game. No network, no downloads — everything here is drawn and sounded by this page.</p>
+      <h2>The Aurel Reach</h2>
+      <p>
+        Eight worlds around the star Aurel. Five lost artifacts. One ship,
+        the survey vessel <b>SS Kestrel</b>, and a tank of fuel that does not
+        refill itself. Scan every world, recover every artifact, and bring
+        the Kestrel home.
+      </p>
+      <p class="hint">
+        Thrust burns fuel. Scoop hydrogen from Pyrrhos' clouds or buy a
+        full tank at Aurel Orbital. The asteroid belts are shortcuts with
+        teeth — and Aurel itself burns.
+      </p>
+      <button id="btn-launch">LAUNCH THE KESTREL</button>
+      <p class="keys">WASD / arrows to fly · S to brake · click a world to plot a course · E to scan · F to land, board and dock</p>
     </div>
   </div>
 
-  <!-- Pause overlay -->
-  <div id="pauseScreen" class="overlay hidden">
-    <div class="overlay-card small">
+  <div id="overlay-pause" class="overlay hidden">
+    <div class="panel">
       <h1>PAUSED</h1>
-      <p class="over-text">The Kestrel holds position. The stars can wait — barely.</p>
-      <button id="resumeBtn" type="button">RESUME [P]</button>
+      <p>The Reach waits. Your fuel does not burn while you think.</p>
+      <button id="btn-resume">RESUME</button>
     </div>
   </div>
 
-  <!-- End overlay: victory or defeat -->
-  <div id="endScreen" class="overlay hidden">
-    <div class="overlay-card">
-      <p id="endKicker" class="over-kicker">MISSION COMPLETE</p>
-      <h1 id="endTitle">THE REACH IS CHARTED</h1>
-      <p id="endText" class="over-text"></p>
-      <div id="endStats" class="end-stats"></div>
-      <button id="againBtn" type="button">FLY AGAIN [R]</button>
+  <div id="overlay-won" class="overlay hidden">
+    <div class="panel">
+      <h1>MISSION COMPLETE</h1>
+      <p>
+        All eight worlds surveyed. All five artifacts aboard. The Aurel
+        Reach is charted, and the Kestrel is coming home a legend.
+      </p>
+      <p id="won-stats" class="stats"></p>
+      <button id="btn-again">FLY AGAIN</button>
     </div>
   </div>
 
-  <div id="toast"></div>
+  <div id="overlay-lost" class="overlay hidden">
+    <div class="panel">
+      <h1>MISSION LOST</h1>
+      <p id="lost-reason"></p>
+      <p id="lost-stats" class="stats"></p>
+      <button id="btn-retry">FLY AGAIN</button>
+    </div>
+  </div>
 </div>
 <script type="module" src="js/main.js"></script>
 </body>
